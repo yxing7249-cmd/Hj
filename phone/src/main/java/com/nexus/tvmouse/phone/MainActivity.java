@@ -1,7 +1,7 @@
 package com.nexus.tvmouse.phone;
 
 import android.app.Activity;
-import android.os.Bundle;
+import android.os.Bundle;\nimport android.os.Handler;\nimport android.os.Looper;
 import android.graphics.Color;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -17,7 +17,7 @@ public class MainActivity extends Activity {
     EditText ip, port, text;
     TextView status;
     Socket socket; OutputStream out;
-    float lastX,lastY; boolean moved;
+    float lastX,lastY; boolean moved,holding; final Handler handler=new Handler(Looper.getMainLooper()); Runnable longPress;
     void sendCommand(String command) {
         new Thread(() -> { try { OutputStream stream=out; if(stream!=null) { stream.write((command+"\n").getBytes(StandardCharsets.UTF_8)); stream.flush(); } } catch(Exception e) { runOnUiThread(() -> status.setText("连接已断开")); } }).start();
     }
@@ -35,15 +35,15 @@ public class MainActivity extends Activity {
         FrameLayout pad=new FrameLayout(this); pad.setBackgroundColor(0xff263445); TextView hint=new TextView(this); hint.setText("触 控 板\n滑动移动指针 · 单击左键 · 双指滚动"); hint.setTextColor(Color.WHITE); hint.setGravity(Gravity.CENTER); pad.addView(hint,new FrameLayout.LayoutParams(-1,-1)); root.addView(pad,new LinearLayout.LayoutParams(-1,0,1));
         pad.setOnTouchListener((v,e)->{
             switch(e.getActionMasked()) {
-                case MotionEvent.ACTION_DOWN: lastX=e.getX(); lastY=e.getY(); moved=false; return true;
+                case MotionEvent.ACTION_DOWN: lastX=e.getX(); lastY=e.getY(); moved=false; holding=false; longPress=()->{if(!moved){holding=true;sendCommand("DOWN");}}; handler.postDelayed(longPress,550); return true;
                 case MotionEvent.ACTION_POINTER_DOWN: return true;
                 case MotionEvent.ACTION_MOVE:
                     if(e.getPointerCount()>1) { sendCommand("SCROLL "+Math.round((e.getY(1)-lastY)/7f)); lastY=e.getY(1); return true; }
                     float dx=e.getX()-lastX,dy=e.getY()-lastY; lastX=e.getX();lastY=e.getY();
                     if(Math.abs(dx)+Math.abs(dy)>2) moved=true;
-                    if(moved) sendCommand("MOVE "+Math.round(dx*1.8f)+" "+Math.round(dy*1.8f));
+                    if(moved) { handler.removeCallbacks(longPress); sendCommand("MOVE "+Math.round(dx*1.8f)+" "+Math.round(dy*1.8f)); }
                     return true;
-                case MotionEvent.ACTION_UP: if(!moved) sendCommand("CLICK"); return true;
+                case MotionEvent.ACTION_UP: handler.removeCallbacks(longPress); if(holding) sendCommand("UP"); else if(!moved) sendCommand("CLICK"); return true;
             } return true;
         });
         LinearLayout actions=new LinearLayout(this);
