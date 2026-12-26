@@ -8,7 +8,6 @@ import android.os.Handler;
 import android.os.Looper;
 import android.view.Gravity;
 import android.view.WindowManager;
-import android.view.View;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.TextView;
@@ -24,16 +23,17 @@ public class MouseAccessibilityService extends AccessibilityService {
  @Override public void onInterrupt(){}
  private void moveCursor(){if(cursor==null||wm==null)return; try{WindowManager.LayoutParams lp=(WindowManager.LayoutParams)cursor.getLayoutParams(); lp.x=(int)x;lp.y=(int)y;wm.updateViewLayout(cursor,lp);}catch(Exception ignored){}}
  private void tap(){Path p=new Path();p.moveTo(x,y);dispatchGesture(new GestureDescription.Builder().addStroke(new GestureDescription.StrokeDescription(p,0,80)).build(),null,null);}
+ private void rightClick(){Path p=new Path();p.moveTo(x,y);dispatchGesture(new GestureDescription.Builder().addStroke(new GestureDescription.StrokeDescription(p,0,650)).build(),null,null);}
  private void swipe(float nx,float ny,long duration){Path p=new Path();p.moveTo(x,y);p.lineTo(nx,ny);dispatchGesture(new GestureDescription.Builder().addStroke(new GestureDescription.StrokeDescription(p,0,duration)).build(),null,null);x=nx;y=ny;moveCursor();}
  public void command(String c){handler.post(()->{try{String[] p=c.split(" ",3);switch(p[0]){
  case "MOVE": float nx=x+Float.parseFloat(p[1]),ny=y+Float.parseFloat(p[2]); if(dragging)swipe(nx,ny,100);else{x=nx;y=ny;moveCursor();} break;
  case "CLICK": tap();break;
- case "RIGHT": performGlobalAction(GLOBAL_ACTION_BACK);break;
+ case "RIGHT": rightClick();break;
  case "BACK": performGlobalAction(GLOBAL_ACTION_BACK);break;
  case "SCROLL": float yy=y+Float.parseFloat(p[1]);swipe(x,yy,160);break;
  case "DOWN": dragging=true;break;
  case "UP": dragging=false;break;
  case "TEXT": if(p.length>1){android.content.ClipboardManager cm=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);cm.setPrimaryClip(android.content.ClipData.newPlainText("text",p[1]));AccessibilityNodeInfo root=getRootInActiveWindow();if(root!=null){AccessibilityNodeInfo focused=root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);if(focused!=null)focused.performAction(AccessibilityNodeInfo.ACTION_PASTE);root.recycle();}}break;
- }}catch(Exception ignored){}});}
+ }}catch(Exception ignored){} });}
  @Override public void onDestroy(){instance=null;try{if(cursor!=null&&wm!=null)wm.removeView(cursor);}catch(Exception ignored){}super.onDestroy();}
 }
