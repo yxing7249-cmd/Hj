@@ -34,7 +34,7 @@ public class MainActivity extends Activity {
     private float cursorX = 960, cursorY = 540;
     private boolean connected = false;
     private boolean padDown = false, padMoved = false, dragging = false;
-    private float startX, startY, lastX, lastY, dragEndX, dragEndY;
+    private float startX, startY, lastX, lastY, dragStartX, dragStartY, dragEndX, dragEndY;
     private long downAt;
 
     private AdbCrypto loadCrypto() throws Exception {
@@ -60,10 +60,9 @@ public class MainActivity extends Activity {
                 if (adb != null) { try { adb.close(); } catch (Exception ignored) {} adb = null; }
                 Socket socket = new Socket();
                 socket.connect(new InetSocketAddress(host, adbPort), 5000);
-                socket.setSoTimeout(12000);
                 AdbConnection connection = AdbConnection.create(socket, loadCrypto());
-                boolean ok = connection.connect(12, TimeUnit.SECONDS, false);
-                if (!ok) throw new IOException("ADB 握手超时");
+                boolean ok = connection.connect(20, TimeUnit.SECONDS, false);
+                if (!ok) { try { connection.close(); } catch (Exception ignored) {} throw new IOException("ADB 握手超时：请在电视上确认 RSA 授权"); }
                 adb = connection;
                 connected = true;
                 String size = shell("wm size");
@@ -174,7 +173,7 @@ public class MainActivity extends Activity {
                 case MotionEvent.ACTION_DOWN:
                     padDown = true; padMoved = false; dragging = false;
                     startX = lastX = e.getX(); startY = lastY = e.getY();
-                    dragEndX = cursorX; dragEndY = cursorY; downAt = System.currentTimeMillis();
+                    dragStartX = dragEndX = cursorX; dragStartY = dragEndY = cursorY; downAt = System.currentTimeMillis();
                     handler.postDelayed(() -> {
                         if (padDown && !padMoved) dragging = true;
                     }, 500);
@@ -199,7 +198,7 @@ public class MainActivity extends Activity {
                     handler.removeCallbacksAndMessages(null);
                     if (dragging && padMoved) {
                         long duration = Math.max(250, Math.min(1200, System.currentTimeMillis() - downAt));
-                        swipe(dragEndX, dragEndY, dragEndX, dragEndY, duration);
+                        swipe(dragStartX, dragStartY, dragEndX, dragEndY, duration);
                     } else if (!padMoved && e.getActionMasked() == MotionEvent.ACTION_UP) {
                         tap(cursorX, cursorY);
                     }
