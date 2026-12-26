@@ -1,7 +1,7 @@
 package com.nexus.tvmouse.phone;
 
 import android.app.Activity;
-import android.os.Bundle;
+import android.os.Bundle;\nimport android.os.Handler;\nimport android.os.Looper;
 import android.graphics.Color;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -28,7 +28,7 @@ public class MainActivity extends Activity {
     private String authToken;
     private boolean connected = false, padDown = false, padMoved = false, dragging = false;
     private float lastX, lastY;
-    private long downAt;
+    private long downAt;\n    private float downX, downY;\n    private final Handler uiHandler = new Handler(Looper.getMainLooper());\n    private final Runnable longPress = () -> { if (padDown && !padMoved && connected) { dragging = true; sendMouse("B 1 1"); } };
     private float sensitivity = 2.4f;
 
     private AdbCrypto loadCrypto() throws Exception {
@@ -149,41 +149,27 @@ public class MainActivity extends Activity {
         pad.setOnTouchListener((v, e) -> {
             switch (e.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
-                    padDown = true; padMoved = false; dragging = false; lastX = e.getX(); lastY = e.getY(); downAt = System.currentTimeMillis();
+                    padDown = true; padMoved = false; dragging = false;
+                    lastX = downX = e.getX(); lastY = downY = e.getY(); downAt = System.currentTimeMillis();
+                    uiHandler.postDelayed(longPress, 450);
                     return true;
                 case MotionEvent.ACTION_MOVE:
                     if (!padDown || e.getPointerCount() > 1) return true;
-                    float dx = e.getX() - lastX, dy = e.getY() - lastY; lastX = e.getX(); lastY = e.getY();
-                    if (Math.abs(dx) + Math.abs(dy) > 1.5f) padMoved = true;
-                    if (padMoved) sendMouse("M " + Math.round(dx * sensitivity) + " " + Math.round(dy * sensitivity));
+                    float dx = e.getX() - lastX, dy = e.getY() - lastY;
+                    lastX = e.getX(); lastY = e.getY();
+                    if (Math.abs(e.getX() - downX) + Math.abs(e.getY() - downY) > 8) {
+                        padMoved = true;
+                        if (!dragging) uiHandler.removeCallbacks(longPress);
+                    }
+                    if (Math.abs(dx) + Math.abs(dy) > 0.5f)
+                        sendMouse("M " + Math.round(dx * sensitivity) + " " + Math.round(dy * sensitivity));
                     return true;
                 case MotionEvent.ACTION_UP:
                 case MotionEvent.ACTION_CANCEL:
+                    uiHandler.removeCallbacks(longPress);
                     if (dragging) sendMouse("B 1 0");
                     else if (!padMoved && e.getActionMasked() == MotionEvent.ACTION_UP) clickLeft();
                     padDown = false; dragging = false;
-                    return true;
-            }
-            return true;
-        });
-        pad.setOnLongClickListener(v -> false);
-        pad.setOnTouchListener((v, e) -> {
-            switch (e.getActionMasked()) {
-                case MotionEvent.ACTION_DOWN:
-                    padDown = true; padMoved = false; dragging = false; lastX = e.getX(); lastY = e.getY(); downAt = System.currentTimeMillis();
-                    v.postDelayed(() -> { if (padDown && !padMoved && connected) { dragging = true; sendMouse("B 1 1"); } }, 450);
-                    return true;
-                case MotionEvent.ACTION_MOVE:
-                    if (!padDown || e.getPointerCount() > 1) return true;
-                    float dx = e.getX() - lastX, dy = e.getY() - lastY; lastX = e.getX(); lastY = e.getY();
-                    if (Math.abs(e.getX() - (lastX - dx)) + Math.abs(e.getY() - (lastY - dy)) > 8) padMoved = true;
-                    if (Math.abs(dx) + Math.abs(dy) > 0.5f) sendMouse("M " + Math.round(dx * sensitivity) + " " + Math.round(dy * sensitivity));
-                    return true;
-                case MotionEvent.ACTION_UP:
-                case MotionEvent.ACTION_CANCEL:
-                    if (dragging) sendMouse("B 1 0");
-                    else if (!padMoved && e.getActionMasked() == MotionEvent.ACTION_UP) clickLeft();
-                    padDown = false; dragging = false; v.removeCallbacks(null);
                     return true;
             }
             return true;
