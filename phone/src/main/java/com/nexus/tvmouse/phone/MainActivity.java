@@ -87,7 +87,7 @@ public class MainActivity extends Activity {
         });
         LinearLayout actions=new LinearLayout(this);
         Button left=new Button(this); left.setText("左键\n长按拖动"); bindMouseButton(left,"CLICK"); actions.addView(left,new LinearLayout.LayoutParams(0,60,1));
-        Button right=new Button(this); right.setText("右键\n长按"); bindMouseButton(right,"RIGHT"); actions.addView(right,new LinearLayout.LayoutParams(0,60,1));
+        Button right=new Button(this); right.setText("右键\n长按"); right.setOnClickListener(v->sendCommand("RIGHT")); actions.addView(right,new LinearLayout.LayoutParams(0,60,1));
         Button back=new Button(this); back.setText("返回"); back.setOnClickListener(v->sendCommand("BACK")); actions.addView(back,new LinearLayout.LayoutParams(0,60,1)); root.addView(actions);
         LinearLayout typing=new LinearLayout(this); text=new EditText(this); text.setSingleLine(); text.setHint("输入要发送到电视的文字"); typing.addView(text,new LinearLayout.LayoutParams(0,55,1));
         Button sendBtn=new Button(this); sendBtn.setText("发送"); sendBtn.setOnClickListener(v->{String value=text.getText().toString().replace("\n"," "); sendCommand("TEXT "+value); text.setText("");}); typing.addView(sendBtn); root.addView(typing);
