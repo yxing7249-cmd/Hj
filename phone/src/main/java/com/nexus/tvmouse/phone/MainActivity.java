@@ -1,7 +1,9 @@
 package com.nexus.tvmouse.phone;
 
 import android.app.Activity;
-import android.os.Bundle;\nimport android.os.Handler;\nimport android.os.Looper;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.graphics.Color;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -28,7 +30,10 @@ public class MainActivity extends Activity {
     private String authToken;
     private boolean connected = false, padDown = false, padMoved = false, dragging = false;
     private float lastX, lastY;
-    private long downAt;\n    private float downX, downY;\n    private final Handler uiHandler = new Handler(Looper.getMainLooper());\n    private final Runnable longPress = () -> { if (padDown && !padMoved && connected) { dragging = true; sendMouse("B 1 1"); } };
+    private long downAt;
+    private float downX, downY;
+    private final Handler uiHandler = new Handler(Looper.getMainLooper());
+    private final Runnable longPress = () -> { if (padDown && !padMoved && connected) { dragging = true; sendMouse("B 1 1"); } };
     private float sensitivity = 2.4f;
 
     private AdbCrypto loadCrypto() throws Exception {
