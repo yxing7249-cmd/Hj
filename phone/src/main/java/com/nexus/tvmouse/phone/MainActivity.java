@@ -2,8 +2,6 @@ package com.nexus.tvmouse.phone;
 
 import android.app.Activity;
 import android.os.Bundle;
-import android.os.Handler;
-import android.os.Looper;
 import android.graphics.Color;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -13,227 +11,199 @@ import com.tananaev.adblib.AdbBase64;
 import com.tananaev.adblib.AdbConnection;
 import com.tananaev.adblib.AdbCrypto;
 import com.tananaev.adblib.AdbStream;
-import java.io.File;
-import java.io.IOException;
-import java.net.InetSocketAddress;
-import java.net.Socket;
+import java.io.*;
+import java.net.*;
 import java.nio.charset.StandardCharsets;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.TimeUnit;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
+import java.security.SecureRandom;
+import java.util.concurrent.*;
+import java.util.regex.*;
 
 public class MainActivity extends Activity {
     private EditText ip, port, text;
     private TextView status;
     private AdbConnection adb;
-    private final Handler handler = new Handler(Looper.getMainLooper());
+    private Socket mouseSocket;
+    private OutputStream mouseOut;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
-    private int screenW = 1920, screenH = 1080;
-    private float cursorX = 960, cursorY = 540;
-    private boolean connected = false;
-    private boolean padDown = false, padMoved = false, dragging = false;
-    private float startX, startY, lastX, lastY, dragStartX, dragStartY, dragEndX, dragEndY;
+    private String authToken;
+    private boolean connected = false, padDown = false, padMoved = false, dragging = false;
+    private float lastX, lastY;
     private long downAt;
+    private float sensitivity = 2.4f;
 
     private AdbCrypto loadCrypto() throws Exception {
-        File privateKey = new File(getFilesDir(), "adbkey");
-        File publicKey = new File(getFilesDir(), "adbkey.pub");
+        File priv = new File(getFilesDir(), "adbkey"), pub = new File(getFilesDir(), "adbkey.pub");
         AdbBase64 encoder = data -> android.util.Base64.encodeToString(data, android.util.Base64.NO_WRAP);
-        if (privateKey.exists() && publicKey.exists()) {
-            return AdbCrypto.loadAdbKeyPair(encoder, privateKey, publicKey);
-        }
+        if (priv.exists() && pub.exists()) return AdbCrypto.loadAdbKeyPair(encoder, priv, pub);
         AdbCrypto crypto = AdbCrypto.generateAdbKeyPair(encoder);
-        crypto.saveAdbKeyPair(privateKey, publicKey);
+        crypto.saveAdbKeyPair(priv, pub);
         return crypto;
     }
 
+    private String shell(String command) throws Exception {
+        if (adb == null) throw new IOException("ADB 未连接");
+        AdbStream stream = adb.open("shell:" + command);
+        StringBuilder out = new StringBuilder();
+        try { while (true) { byte[] b = stream.read(); if (b == null) break; out.append(new String(b, StandardCharsets.UTF_8)); } }
+        catch (IOException ignored) { }
+        finally { try { stream.close(); } catch (Exception ignored) { } }
+        return out.toString();
+    }
+
+    private String makeToken() {
+        byte[] b = new byte[24]; new SecureRandom().nextBytes(b);
+        StringBuilder s = new StringBuilder(); for (byte x : b) s.append(String.format("%02x", x & 255));
+        return s.toString();
+    }
+
+    private void startVirtualMouse(String host) throws Exception {
+        authToken = makeToken();
+        InputStream asset = getAssets().open("nexus_uinput_mouse");
+        ByteArrayOutputStream data = new ByteArrayOutputStream();
+        byte[] buf = new byte[8192]; int n;
+        while ((n = asset.read(buf)) != -1) data.write(buf, 0, n);
+        asset.close();
+
+        AdbStream upload = adb.open("shell:su -c 'cat > /data/local/tmp/nexus_uinput_mouse'");
+        upload.write(data.toByteArray());
+        upload.close();
+        shell("su -c 'chmod 755 /data/local/tmp/nexus_uinput_mouse'");
+        shell("su -c 'pkill -f nexus_uinput_mouse 2>/dev/null; /data/local/tmp/nexus_uinput_mouse " +
+                authToken + " >/data/local/tmp/nexus_uinput_mouse.log 2>&1 </dev/null &'");
+
+        Socket s = new Socket();
+        s.connect(new InetSocketAddress(host, 43822), 7000);
+        s.setTcpNoDelay(true);
+        s.setKeepAlive(true);
+        OutputStream out = s.getOutputStream();
+        out.write(("AUTH " + authToken + "\n").getBytes(StandardCharsets.UTF_8)); out.flush();
+        BufferedReader reader = new BufferedReader(new InputStreamReader(s.getInputStream(), StandardCharsets.UTF_8));
+        String response = reader.readLine();
+        if (!"OK".equals(response)) { s.close(); throw new IOException("虚拟鼠标认证失败：" + response); }
+        mouseSocket = s; mouseOut = out;
+    }
+
+    private synchronized void sendMouse(String command) {
+        if (!connected || mouseOut == null) return;
+        try { mouseOut.write((command + "\n").getBytes(StandardCharsets.UTF_8)); mouseOut.flush(); }
+        catch (Exception e) { connected = false; runOnUiThread(() -> status.setText("鼠标连接断开，请重新连接")); }
+    }
+
+    private void clickLeft() { sendMouse("B 1 1"); sendMouse("B 1 0"); }
+    private void clickRight() { sendMouse("B 2 1"); sendMouse("B 2 0"); }
     private void connectAdb() {
-        final String host = ip.getText().toString().trim();
-        final int adbPort;
-        try { adbPort = Integer.parseInt(port.getText().toString().trim()); }
+        String host = ip.getText().toString().trim();
+        int p;
+        try { p = Integer.parseInt(port.getText().toString().trim()); }
         catch (Exception e) { status.setText("端口无效"); return; }
-        status.setText("正在连接 ADB：" + host + ":" + adbPort);
+        status.setText("正在连接无线 ADB…");
         worker.execute(() -> {
             try {
-                if (adb != null) { try { adb.close(); } catch (Exception ignored) {} adb = null; }
-                Socket socket = new Socket();
-                socket.connect(new InetSocketAddress(host, adbPort), 5000);
-                AdbConnection connection = AdbConnection.create(socket, loadCrypto());
-                boolean ok = connection.connect(20, TimeUnit.SECONDS, false);
-                if (!ok) { try { connection.close(); } catch (Exception ignored) {} throw new IOException("ADB 握手超时：请在电视上确认 RSA 授权"); }
-                adb = connection;
+                if (mouseSocket != null) try { mouseSocket.close(); } catch (Exception ignored) {}
+                if (adb != null) try { adb.close(); } catch (Exception ignored) {}
+                Socket socket = new Socket(); socket.connect(new InetSocketAddress(host, p), 5000);
+                AdbConnection c = AdbConnection.create(socket, loadCrypto());
+                if (!c.connect(20, TimeUnit.SECONDS, false)) { c.close(); throw new IOException("ADB 握手超时，请在电视上允许 RSA 授权"); }
+                adb = c;
+                String root = shell("su -c id");
+                if (!root.contains("uid=0")) throw new IOException("未获得 Root 权限，请在电视 Magisk 中允许本应用的 ADB shell");
+                startVirtualMouse(host);
                 connected = true;
-                String size = shell("wm size");
-                Matcher matcher = Pattern.compile("(\\d+)x(\\d+)").matcher(size);
-                while (matcher.find()) {
-                    screenW = Integer.parseInt(matcher.group(1));
-                    screenH = Integer.parseInt(matcher.group(2));
-                }
-                cursorX = screenW / 2f; cursorY = screenH / 2f;
-                handler.post(() -> status.setText("ADB 已连接：" + host + " · " + screenW + "×" + screenH));
+                runOnUiThread(() -> status.setText("真实鼠标已连接 · " + host + ":43822"));
             } catch (Exception e) {
                 connected = false;
-                handler.post(() -> status.setText("连接失败：" + (e.getMessage() == null ? "请检查电视 ADB 授权" : e.getMessage())));
+                runOnUiThread(() -> status.setText("连接失败：" + (e.getMessage() == null ? "请检查 Root / ADB 授权" : e.getMessage())));
             }
         });
-    }
-
-    private String shell(String command) throws Exception {
-        if (adb == null || !connected) throw new IOException("ADB 未连接");
-        AdbStream stream = adb.open("shell:" + command);
-        StringBuilder result = new StringBuilder();
-        try {
-            while (true) {
-                byte[] chunk = stream.read();
-                if (chunk == null) break;
-                result.append(new String(chunk, StandardCharsets.UTF_8));
-            }
-        } catch (IOException end) {
-            // adbd closes the shell stream after the command exits.
-        } finally {
-            try { stream.close(); } catch (Exception ignored) {}
-        }
-        return result.toString();
-    }
-
-    private void runShell(String command) {
-        worker.execute(() -> {
-            try { shell(command); }
-            catch (Exception e) {
-                connected = false;
-                handler.post(() -> status.setText("ADB 命令失败，连接可能已断开"));
-            }
-        });
-    }
-
-    private void tap(float x, float y) {
-        runShell("input tap " + Math.round(x) + " " + Math.round(y));
-    }
-
-    private void swipe(float x1, float y1, float x2, float y2, long duration) {
-        runShell("input swipe " + Math.round(x1) + " " + Math.round(y1) + " " +
-                Math.round(x2) + " " + Math.round(y2) + " " + Math.max(80, Math.min(1500, duration)));
     }
 
     private void addButton(LinearLayout row, String label, Runnable action) {
-        Button button = new Button(this);
-        button.setText(label);
-        button.setOnClickListener(v -> action.run());
-        row.addView(button, new LinearLayout.LayoutParams(0, 58, 1));
+        Button b = new Button(this); b.setText(label);
+        b.setOnClickListener(v -> action.run());
+        row.addView(b, new LinearLayout.LayoutParams(0, 56, 1));
     }
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(16, 16, 16, 16);
-        root.setBackgroundColor(Color.rgb(18, 22, 30));
-
-        TextView title = new TextView(this);
-        title.setText("NEXUS TV MOUSE · ADB");
-        title.setTextColor(Color.WHITE);
-        title.setTextSize(21);
-        title.setGravity(Gravity.CENTER);
-        root.addView(title, new LinearLayout.LayoutParams(-1, 54));
+        LinearLayout root = new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(14, 14, 14, 14); root.setBackgroundColor(Color.rgb(18, 22, 30));
+        TextView title = new TextView(this); title.setText("NEXUS TV MOUSE"); title.setTextColor(Color.WHITE);
+        title.setTextSize(22); title.setGravity(Gravity.CENTER); root.addView(title, new LinearLayout.LayoutParams(-1, 50));
 
         LinearLayout address = new LinearLayout(this);
-        ip = new EditText(this);
-        ip.setSingleLine(true); ip.setText("10.10.10.232");
-        ip.setHint("电视 IP"); ip.setTextColor(Color.WHITE); ip.setHintTextColor(0xffaaaaaa);
-        address.addView(ip, new LinearLayout.LayoutParams(0, 54, 1));
-        port = new EditText(this);
-        port.setSingleLine(true); port.setInputType(InputType.TYPE_CLASS_NUMBER); port.setText("5555");
-        port.setTextColor(Color.WHITE);
-        address.addView(port, new LinearLayout.LayoutParams(110, 54));
-        root.addView(address);
+        ip = new EditText(this); ip.setSingleLine(true); ip.setText("10.10.10.232"); ip.setHint("电视 IP"); ip.setTextColor(-1);
+        address.addView(ip, new LinearLayout.LayoutParams(0, 52, 1));
+        port = new EditText(this); port.setSingleLine(true); port.setInputType(InputType.TYPE_CLASS_NUMBER); port.setText("5555"); port.setTextColor(-1);
+        address.addView(port, new LinearLayout.LayoutParams(100, 52)); root.addView(address);
 
-        Button connect = new Button(this);
-        connect.setText("连接电视（无线 ADB）");
-        connect.setOnClickListener(v -> connectAdb());
-        root.addView(connect, new LinearLayout.LayoutParams(-1, 54));
+        Button connect = new Button(this); connect.setText("连接电视（无线 ADB + Root）"); connect.setOnClickListener(v -> connectAdb());
+        root.addView(connect, new LinearLayout.LayoutParams(-1, 52));
+        status = new TextView(this); status.setText("连接后创建系统级虚拟鼠标"); status.setTextColor(0xff80cbc4);
+        status.setGravity(Gravity.CENTER); root.addView(status, new LinearLayout.LayoutParams(-1, 44));
 
-        status = new TextView(this);
-        status.setText("目标：10.10.10.232:5555 · 首次连接请在电视上允许 RSA 调试授权");
-        status.setTextColor(0xff80cbc4);
-        status.setGravity(Gravity.CENTER);
-        root.addView(status, new LinearLayout.LayoutParams(-1, 52));
-
-        FrameLayout pad = new FrameLayout(this);
-        pad.setBackgroundColor(0xff263445);
-        TextView hint = new TextView(this);
-        hint.setText("触 控 板\n滑动移动 · 单击点击 · 长按后拖动\nADB 使用触控模拟，不是硬件鼠标指针");
-        hint.setTextColor(Color.WHITE); hint.setGravity(Gravity.CENTER);
-        pad.addView(hint, new FrameLayout.LayoutParams(-1, -1));
+        FrameLayout pad = new FrameLayout(this); pad.setBackgroundColor(0xff263445);
+        TextView hint = new TextView(this); hint.setText("无线鼠标触控区\n滑动：移动系统鼠标指针\n轻点：左键 · 长按并移动：按住拖动");
+        hint.setTextColor(Color.WHITE); hint.setGravity(Gravity.CENTER); pad.addView(hint, new FrameLayout.LayoutParams(-1, -1));
         root.addView(pad, new LinearLayout.LayoutParams(-1, 0, 1));
 
         pad.setOnTouchListener((v, e) -> {
             switch (e.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
-                    padDown = true; padMoved = false; dragging = false;
-                    startX = lastX = e.getX(); startY = lastY = e.getY();
-                    dragStartX = dragEndX = cursorX; dragStartY = dragEndY = cursorY; downAt = System.currentTimeMillis();
-                    handler.postDelayed(() -> {
-                        if (padDown && !padMoved) dragging = true;
-                    }, 500);
+                    padDown = true; padMoved = false; dragging = false; lastX = e.getX(); lastY = e.getY(); downAt = System.currentTimeMillis();
                     return true;
                 case MotionEvent.ACTION_MOVE:
                     if (!padDown || e.getPointerCount() > 1) return true;
-                    float dx = e.getX() - lastX, dy = e.getY() - lastY;
-                    lastX = e.getX(); lastY = e.getY();
-                    if (Math.abs(e.getX() - startX) + Math.abs(e.getY() - startY) > 8) padMoved = true;
-                    if (padMoved) {
-                        float scaleX = screenW / Math.max(260f, pad.getWidth()) * 1.15f;
-                        float scaleY = screenH / Math.max(180f, pad.getHeight()) * 1.15f;
-                        float nx = Math.max(0, Math.min(screenW - 1, cursorX + dx * scaleX));
-                        float ny = Math.max(0, Math.min(screenH - 1, cursorY + dy * scaleY));
-                        if (dragging) { dragEndX = nx; dragEndY = ny; }
-                        else { swipe(cursorX, cursorY, nx, ny, 90); }
-                        cursorX = nx; cursorY = ny;
-                    }
+                    float dx = e.getX() - lastX, dy = e.getY() - lastY; lastX = e.getX(); lastY = e.getY();
+                    if (Math.abs(dx) + Math.abs(dy) > 1.5f) padMoved = true;
+                    if (padMoved) sendMouse("M " + Math.round(dx * sensitivity) + " " + Math.round(dy * sensitivity));
                     return true;
                 case MotionEvent.ACTION_UP:
                 case MotionEvent.ACTION_CANCEL:
-                    handler.removeCallbacksAndMessages(null);
-                    if (dragging && padMoved) {
-                        long duration = Math.max(250, Math.min(1200, System.currentTimeMillis() - downAt));
-                        swipe(dragStartX, dragStartY, dragEndX, dragEndY, duration);
-                    } else if (!padMoved && e.getActionMasked() == MotionEvent.ACTION_UP) {
-                        tap(cursorX, cursorY);
-                    }
+                    if (dragging) sendMouse("B 1 0");
+                    else if (!padMoved && e.getActionMasked() == MotionEvent.ACTION_UP) clickLeft();
                     padDown = false; dragging = false;
+                    return true;
+            }
+            return true;
+        });
+        pad.setOnLongClickListener(v -> false);
+        pad.setOnTouchListener((v, e) -> {
+            switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    padDown = true; padMoved = false; dragging = false; lastX = e.getX(); lastY = e.getY(); downAt = System.currentTimeMillis();
+                    v.postDelayed(() -> { if (padDown && !padMoved && connected) { dragging = true; sendMouse("B 1 1"); } }, 450);
+                    return true;
+                case MotionEvent.ACTION_MOVE:
+                    if (!padDown || e.getPointerCount() > 1) return true;
+                    float dx = e.getX() - lastX, dy = e.getY() - lastY; lastX = e.getX(); lastY = e.getY();
+                    if (Math.abs(e.getX() - (lastX - dx)) + Math.abs(e.getY() - (lastY - dy)) > 8) padMoved = true;
+                    if (Math.abs(dx) + Math.abs(dy) > 0.5f) sendMouse("M " + Math.round(dx * sensitivity) + " " + Math.round(dy * sensitivity));
+                    return true;
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    if (dragging) sendMouse("B 1 0");
+                    else if (!padMoved && e.getActionMasked() == MotionEvent.ACTION_UP) clickLeft();
+                    padDown = false; dragging = false; v.removeCallbacks(null);
                     return true;
             }
             return true;
         });
 
         LinearLayout buttons = new LinearLayout(this);
-        addButton(buttons, "左键", () -> tap(cursorX, cursorY));
-        addButton(buttons, "右键（长按）", () -> swipe(cursorX, cursorY, cursorX, cursorY, 700));
-        addButton(buttons, "返回", () -> runShell("input keyevent 4"));
-        addButton(buttons, "主页", () -> runShell("input keyevent 3"));
+        addButton(buttons, "左键", this::clickLeft); addButton(buttons, "右键", this::clickRight);
+        addButton(buttons, "滚轮↑", () -> sendMouse("W 1")); addButton(buttons, "滚轮↓", () -> sendMouse("W -1"));
         root.addView(buttons);
-
-        LinearLayout typing = new LinearLayout(this);
-        text = new EditText(this); text.setSingleLine(true); text.setHint("输入英文/数字文字");
-        typing.addView(text, new LinearLayout.LayoutParams(0, 54, 1));
-        Button send = new Button(this); send.setText("发送");
-        send.setOnClickListener(v -> {
-            String value = text.getText().toString();
-            String escaped = value.replace("%", "%25").replace(" ", "%s")
-                    .replace("&", "\\&").replace(";", "\\;").replace("|", "\\|")
-                    .replace("<", "\\<").replace(">", "\\>").replace("'", "\\'");
-            if (!escaped.isEmpty()) runShell("input text '" + escaped + "'");
-            text.setText("");
-        });
-        typing.addView(send);
-        root.addView(typing);
+        LinearLayout nav = new LinearLayout(this);
+        addButton(nav, "返回", () -> worker.execute(() -> { try { shell("input keyevent 4"); } catch (Exception ignored) {} }));
+        addButton(nav, "主页", () -> worker.execute(() -> { try { shell("input keyevent 3"); } catch (Exception ignored) {} }));
+        root.addView(nav);
         setContentView(root);
     }
 
     @Override protected void onDestroy() {
         super.onDestroy();
+        connected = false;
+        try { if (mouseSocket != null) mouseSocket.close(); } catch (Exception ignored) {}
         worker.execute(() -> { if (adb != null) try { adb.close(); } catch (Exception ignored) {} });
         worker.shutdown();
     }
