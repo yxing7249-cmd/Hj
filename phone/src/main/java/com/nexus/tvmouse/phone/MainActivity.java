@@ -65,10 +65,16 @@ public class MainActivity extends Activity {
         asset.close();
 
         AdbStream upload = adb.open("shell:su -c 'cat > /data/local/tmp/nexus_uinput_mouse'");
-        upload.write(data.toByteArray());
+        byte[] payload = data.toByteArray();
+        for (int offset = 0; offset < payload.length; offset += 1024) {
+            int count = Math.min(1024, payload.length - offset);
+            byte[] part = new byte[count];
+            System.arraycopy(payload, offset, part, 0, count);
+            upload.write(part);
+        }
         upload.close();
         shell("su -c 'chmod 755 /data/local/tmp/nexus_uinput_mouse'");
-        shell("su -c 'pkill -f nexus_uinput_mouse 2>/dev/null; /data/local/tmp/nexus_uinput_mouse " +
+        shell("su -c 'killall nexus_uinput_mo 2>/dev/null; /data/local/tmp/nexus_uinput_mouse " +
                 authToken + " >/data/local/tmp/nexus_uinput_mouse.log 2>&1 </dev/null &'");
 
         Socket s = new Socket();
